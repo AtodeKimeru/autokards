@@ -1,5 +1,12 @@
 """Integration tests for the flashcard generation API endpoint."""
 
+import io
+import json
+import os
+import sqlite3
+import tempfile
+import zipfile
+
 from fastapi.testclient import TestClient
 
 from src.main import app
@@ -129,8 +136,7 @@ def test_generates_valid_anki_package_with_collection_database() -> None:
     - collection.anki2 SQLite database file
     - media directory for media files
     """
-    import zipfile
-    import io
+    import hashlib
 
     # Arrange - Generate a package
     payload = {"text": "What is OpenSource?", "deck_name": "Tech"}
@@ -154,6 +160,43 @@ def test_generates_valid_anki_package_with_collection_database() -> None:
         # Verify it's a valid SQLite file (magic header check)
         collection_content = apkg.read("collection.anki2")
         assert collection_content.startswith(b"SQLite format 3\x00")
+
+        # Verify deck information in the database is correctly named for import
+        # This ensures Anki will merge into the correct existing deck by name
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(collection_content)
+            tmp_path = tmp.name
+
+        try:
+            conn = sqlite3.connect(tmp_path)
+            cursor = conn.cursor()
+
+            # Deck data is stored as JSON in the 'decks' column of the 'col' table
+            # Keys are deck IDs, values contain deck metadata including 'name'
+            cursor.execute("SELECT decks FROM col")
+            decks_json = cursor.fetchone()[0]
+            decks_data = json.loads(decks_json)
+
+            # Calculate expected deterministic deck ID for "Tech"
+            md5_hash = hashlib.md5("Tech".encode("utf-8")).hexdigest()
+            expected_deck_id = str(int(md5_hash[:8], 16))
+
+            # The primary deck (id=1) is the 'Default' deck, we have our 'Tech' deck too
+            # Find the deck with name 'Tech' in the values
+            deck_name_found = False
+            for deck_id, deck_info in decks_data.items():
+                if isinstance(deck_info, dict) and deck_info.get("name") == "Tech":
+                    deck_name_found = True
+                    # Verify the deck ID matches the deterministic calculation
+                    assert deck_id == expected_deck_id, (
+                        f"Deck ID mismatch: expected {expected_deck_id}, got {deck_id}"
+                    )
+                    break
+
+            assert deck_name_found, "Deck 'Tech' not found in generated package"
+            conn.close()
+        finally:
+            os.unlink(tmp_path)
 
         # Must contain media directory (even if empty)
         assert "media" in file_list

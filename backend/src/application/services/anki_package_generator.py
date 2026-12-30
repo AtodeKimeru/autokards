@@ -7,8 +7,6 @@ imported into Anki Desktop 26.09.4 and other compatible versions.
 from __future__ import annotations
 
 import io
-import time
-from typing import Protocol
 
 import genanki
 
@@ -117,7 +115,7 @@ class AnkiPackageGenerator:
         """Generate a deterministic 32-bit deck ID from the deck name.
 
         This ensures the same deck name always maps to the same deck ID,
-        which is important for Anki's import behavior.
+        which is important for Anki's import behavior (deck merging).
 
         Args:
             deck_name: The deck name to generate an ID for.
@@ -125,8 +123,10 @@ class AnkiPackageGenerator:
         Returns:
             A 32-bit integer deck ID.
         """
-        # Use hash to generate a deterministic ID
-        # Take the first 8 hex chars and mask to ensure positive 32-bit int
-        hash_value = hash(deck_name)
-        # Ensure positive and within 32-bit range
-        return abs(hash_value) % (2**31 - 1)
+        import hashlib
+        
+        # Use MD5 hash for deterministic ID generation across Python sessions
+        # This ensures consistent deck IDs for import preservation
+        md5_hash = hashlib.md5(deck_name.encode('utf-8')).hexdigest()
+        # Take first 8 hex chars and convert to integer, ensure positive 32-bit
+        return int(md5_hash[:8], 16)
