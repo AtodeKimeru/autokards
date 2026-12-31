@@ -17,7 +17,13 @@ class RejectingGenerationPort:
 
 
 class AcceptingGenerationPort:
+    """Test double that accepts submissions and records received text for verification."""
+
+    def __init__(self) -> None:
+        self.received_text: str | None = None
+
     def submit(self, text: str) -> str:
+        self.received_text = text
         return text
 
 
@@ -48,6 +54,59 @@ class TestSubmissionAcceptance:
         text = "héllo wörld 日本語"
         response = client.post("/api/v1/submissions", json={"text": text})
         assert response.status_code == 202
+
+
+class TestSM01CompleteTextReachesGeneration:
+    """Tests for SM-01: Complete text reaches generation.
+
+    These tests verify that the raw text submitted to the API reaches
+    the generation port byte-for-byte identical to what was submitted.
+    """
+
+    def test_sm01_text_reaches_generation_port_byte_for_byte(self):
+        """Verify generation_port.submit() receives exact submitted text."""
+        port = AcceptingGenerationPort()
+        app = create_app(max_input_bytes=1024, generation_port=port)
+        from fastapi.testclient import TestClient
+        client = TestClient(app)
+
+        test_text = "This is the exact text that should reach generation byte-for-byte!"
+        response = client.post("/api/v1/submissions", json={"text": test_text})
+
+        assert response.status_code == 202
+        assert port.received_text == test_text
+        assert port.received_text is not None
+        assert port.received_text.encode("utf-8") == test_text.encode("utf-8")
+
+    def test_sm01_unicode_text_reaches_generation_port_byte_for_byte(self):
+        """Verify unicode text reaches generation port byte-for-byte."""
+        port = AcceptingGenerationPort()
+        app = create_app(max_input_bytes=1024, generation_port=port)
+        from fastapi.testclient import TestClient
+        client = TestClient(app)
+
+        test_text = "héllo wörld 日本語 🎉"
+        response = client.post("/api/v1/submissions", json={"text": test_text})
+
+        assert response.status_code == 202
+        assert port.received_text == test_text
+        assert port.received_text is not None
+        assert port.received_text.encode("utf-8") == test_text.encode("utf-8")
+
+    def test_sm01_large_text_reaches_generation_port_byte_for_byte(self):
+        """Verify large text reaches generation port byte-for-byte."""
+        port = AcceptingGenerationPort()
+        app = create_app(max_input_bytes=1024 * 1024, generation_port=port)
+        from fastapi.testclient import TestClient
+        client = TestClient(app)
+
+        test_text = "x" * 50000  # 50KB text
+        response = client.post("/api/v1/submissions", json={"text": test_text})
+
+        assert response.status_code == 202
+        assert port.received_text == test_text
+        assert port.received_text is not None
+        assert port.received_text.encode("utf-8") == test_text.encode("utf-8")
 
 
 class TestSubmissionRejectsEmptyInput:

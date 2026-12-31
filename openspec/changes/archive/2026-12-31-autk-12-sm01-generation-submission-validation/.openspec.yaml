@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-31
+skip_specs: true
+x-reason: No spec-level behavior changes - this is a test verification improvement for an existing requirement (SM-01 in text-input spec)
