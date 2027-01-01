@@ -200,3 +200,89 @@ def test_generates_valid_anki_package_with_collection_database() -> None:
 
         # Must contain media directory (even if empty)
         assert "media" in file_list
+
+
+def _extract_cards_from_apkg(apkg_bytes: bytes) -> list[tuple[str, str]]:
+    """Helper to extract (front, back) pairs from an APKG package."""
+    import json
+    import tempfile
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(apkg_bytes)) as apkg:
+        collection_content = apkg.read("collection.anki2")
+        with tempfile.NamedTemporaryFile(delete=False) as tmp:
+            tmp.write(collection_content)
+            tmp_path = tmp.name
+
+        try:
+            conn = sqlite3.connect(tmp_path)
+            cursor = conn.cursor()
+
+            # Notes are in the 'notes' table; fields are stored as a single string
+            # separated by 0x1f (unit separator). First field = front, second = back.
+            cursor.execute("SELECT flds FROM notes")
+            rows = cursor.fetchall()
+            conn.close()
+
+            cards = []
+            for row in rows:
+                fields = row[0].split("\x1f")
+                if len(fields) >= 2:
+                    front = fields[0]
+                    back = fields[1]
+                    cards.append((front, back))
+            return cards
+        finally:
+            os.unlink(tmp_path)
+
+
+# SM-06: Front Validity Validation
+def test_generated_fronts_have_single_retrieval_target() -> None:
+    """Verify generated Fronts present exactly one question/prompt (SM-06)."""
+    # Arrange
+    payload = {"text": "Python is a programming language. Anki is a spaced repetition app."}
+
+    # Act
+    generate_response = client.post("/api/v1/flashcards/generate", json=payload)
+    package_id = generate_response.json()["data"]["package_id"]
+    download_response = client.get(f"/api/v1/flashcards/{package_id}/download")
+
+    # Assert
+    cards = _extract_cards_from_apkg(download_response.content)
+    assert len(cards) > 0, "Should generate at least one card"
+
+    for front, back in cards:
+        # Each Front should be a single question ending with ?
+        assert front.strip().endswith("?"), f"Front should end with '?': {front}"
+        assert front.count("?") == 1, f"Front should contain exactly one question: {front}"
+        # Should follow the expected pattern
+        assert "What is the key point about:" in front
+
+
+# SM-07: Back Validity and Grounding Validation
+def test_generated_backs_answer_front_and_grounded_in_source() -> None:
+    """Verify Backs answer Fronts and all claims trace to source text (SM-07)."""
+    # Arrange
+    source_text = "Python is a programming language. Anki is a spaced repetition app. Both are tools."
+    payload = {"text": source_text}
+
+    # Act
+    generate_response = client.post("/api/v1/flashcards/generate", json=payload)
+    package_id = generate_response.json()["data"]["package_id"]
+    download_response = client.get(f"/api/v1/flashcards/{package_id}/download")
+
+    # Assert
+    cards = _extract_cards_from_apkg(download_response.content)
+    assert len(cards) > 0, "Should generate at least one card"
+
+    for front, back in cards:
+        # Back should answer the Front (stub uses source segment as Back)
+        # Front asks "What is the key point about: {segment}?"
+        expected_back = front.replace("What is the key point about: ", "").rstrip("?")
+        assert back == expected_back, f"Back does not answer Front. Front: {front}, Back: {back}"
+
+        # Back should be a substring of the source text (grounded)
+        assert back in source_text, f"Back not found in source text: {back}"
+
+        # No invented claims - Back should exactly match source segment
+        assert back.strip() == back, "Back should not have extra whitespace"
